@@ -22,7 +22,10 @@ public sealed record AppUsage(AppRow[] Cpu, AppRow[] Gpu, AppRow[] Ram, AppRow[]
 /// <summary>Reads CPU, GPU, RAM and VRAM. Not thread-safe: only the sampling thread calls it.</summary>
 public sealed class HardwareSampler : IDisposable
 {
-    private readonly PdhCounter _cpuLoad = new(@"\Processor Information(_Total)\% Processor Utility");
+    // Busy time, the same measure as the per-app CPU rows, so they add up to it. Not % Processor Utility (Task
+    // Manager's Performance tab), which is scaled by the clock: on an i9-13900K boosting to 153% of base it read 100%
+    // while the cores were 62% busy and the apps summed to about 40%.
+    private readonly PdhCounter _cpuLoad = new(@"\Processor Information(_Total)\% Processor Time");
     private Computer? _lhm;
     private IHardware? _lhmCpu;
     private IntPtr _gpu;
@@ -51,7 +54,7 @@ public sealed class HardwareSampler : IDisposable
     public HardwareSampler()
     {
         CpuModel = ReadCpuName();
-        _cpuLoad.Collect(); // % Processor Utility needs two readings; this is the first.
+        _cpuLoad.Collect(); // % Processor Time needs two readings; this is the first.
 
         try
         {

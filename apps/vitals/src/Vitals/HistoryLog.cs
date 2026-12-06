@@ -17,8 +17,8 @@ namespace Vitals;
 /// </summary>
 /// <remarks>
 /// Columns: time (local, with milliseconds); gap_ms (time since the line before: well over 1000 means Vitals itself
-/// was held up, which a system-wide stall does too; blank on the first line after a start); cpu (% of the whole CPU);
-/// core_max (busiest logical core, %); core_dpc and core_int (the highest share of any one core spent in deferred
+/// was held up, which a system-wide stall does too; blank on the first line after a start); cpu (% of the time the
+/// whole CPU was busy, not scaled by clock speed); core_max (busiest logical core, % of the time busy); core_dpc and core_int (the highest share of any one core spent in deferred
 /// procedure calls and in interrupts, where misbehaving drivers show up); gpu (%); gpu_temp (°C); vram_gb; ram_gb
 /// (in use); commit_gb and commit_limit_gb (memory promised to apps, and the most Windows can promise before it runs
 /// out, RAM plus page file); hard_faults (pages read back from disk per second, high when RAM runs short);
@@ -84,11 +84,12 @@ public sealed class HistoryLog : IDisposable
     /// <summary>Reads the counters and writes lines. Only the history thread uses it.</summary>
     private sealed class Recorder : IDisposable
     {
-        // Collected together each second. [4] to [6] are wildcards with an instance per logical core.
+        // Collected together each second. [2] to [4] are wildcards with an instance per logical core. Busy time, not
+        // the clock-scaled % Processor Utility, so cpu and core_max match top_cpu and the widget (see HardwareSampler).
         private readonly PdhCounter _cpu = new(
-            @"\Processor Information(_Total)\% Processor Utility",
+            @"\Processor Information(_Total)\% Processor Time",
             @"\Memory\Pages Input/sec",
-            @"\Processor Information(*)\% Processor Utility",
+            @"\Processor Information(*)\% Processor Time",
             @"\Processor Information(*)\% DPC Time",
             @"\Processor Information(*)\% Interrupt Time");
         // Apart from the CPU's, since disk counters can be turned off (diskperf) and one failed counter fails its query.

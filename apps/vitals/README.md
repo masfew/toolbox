@@ -1,6 +1,6 @@
 # Vitals
 
-Version 1.2.0. See the [changes](#changes) at the end.
+Version 1.2.1. See the [changes](#changes) at the end.
 
 ## What It Does
 
@@ -114,7 +114,8 @@ Everything else is in `%APPDATA%\Vitals\config.json`, which Vitals creates on fi
 
 - **Collapsed:** one row of four rings (CPU, GPU, RAM, VRAM) with their values.
 - **Expanded:** click the widget. Each reading gets its own row with a ring, the CPU and GPU temperatures, and a graph of the last minute. Click again to collapse.
-- **Hover:** the top apps for CPU, GPU, RAM and VRAM open above the widget, in either view. CPU and GPU show each app's share of the whole chip, as Task Manager does; an app's GPU figure is its busiest engine (3D, copy, video and so on).
+- **Hover:** the top apps for CPU, GPU, RAM and VRAM open above the widget, in either view. CPU and GPU show each app's share of the whole chip; an app's GPU figure is its busiest engine (3D, copy, video and so on).
+- **CPU %** is the share of time the CPU's cores are busy, and the apps' CPU figures add up to it. Task Manager's Performance tab shows a different figure, scaled by how far the CPU's clock is boosted above its base speed, so it reads higher while the CPU boosts: 100% there can be 60% busy here, with idle time left on every core.
 - **Drag** the widget anywhere; it snaps to screen corners. By default it sits in the bottom-right corner of the right-most screen.
 - **Tray icon:** a left or right click opens its menu: Hide widget (or Show widget), Settings and Close. While hidden, Vitals stops reading the hardware.
 - **Warning colours:** a temperature turns amber or red at the levels in `config.json` (see [Warning Levels](#warning-levels)). VRAM turns amber at 85% and red at 95%. In the collapsed view, the CPU or GPU label carries the colour.
@@ -147,8 +148,8 @@ To look into a freeze, open the hour's file in Excel or any text editor and find
 |---|---|
 | `time` | Local time, to the millisecond |
 | `gap_ms` | Time since the line before. About 1000 normally; well over 1000 means Vitals itself was held up, as everything is in a system-wide freeze. Blank on the first line after Vitals starts |
-| `cpu` | CPU use, % of the whole CPU |
-| `core_max` | The busiest logical core, % |
+| `cpu` | CPU use, % of the time the whole CPU was busy, as in the widget. Not scaled by clock speed, so it can read lower than Task Manager's Performance tab (see [Usage](#usage)) |
+| `core_max` | The busiest logical core, % of the time busy |
 | `core_dpc`, `core_int` | The highest share of any one core spent handling drivers' deferred work (DPCs) and hardware interrupts. A misbehaving driver shows here, and can freeze the mouse while the CPU looks idle |
 | `gpu`, `gpu_temp`, `vram_gb` | GPU load (%), temperature (°C) and memory in use (GB), on NVIDIA cards |
 | `ram_gb` | RAM in use, GB |
@@ -260,6 +261,7 @@ MIT. See the [LICENSE](https://github.com/masfew/toolbox/blob/main/LICENSE) file
 
 ## Changes
 
+- 1.2.1: The CPU figure is now the share of time the cores are busy, the same measure as the per-app CPU list, so the apps add up to it. It used Windows' clock-scaled figure (as in Task Manager's Performance tab), which read 100% while the CPU boosted with its cores only about 60% busy. The history's `cpu` and `core_max` columns changed the same way, so `top_cpu` now fills from 50% busy rather than about 33%.
 - 1.2.0: Vitals keeps a per-second history of the last 24 hours in `%APPDATA%\Vitals\history`, one CSV file per hour: CPU, busiest core, driver (DPC and interrupt) time, GPU, VRAM, RAM, committed memory, hard faults, disk activity and queue, and the top three apps by CPU while the CPU is busy. It records while the widget is hidden too, at about 0.4% of one core. The README's History section lists the columns.
 - 1.1.0: `install.py` opens **Vitals Setup**, a standard setup window: Welcome, a page with two boxes (start Vitals when you sign in, set up there and then with Windows' administrator prompt; and let Claude Code pick the warning levels, greyed out with the reason when Claude Code isn't found), the install's steps, and a Finish page with **Start Vitals now** and the tray icon and PawnIO tips. `--quiet` installs with no window, and `--start-with-windows` and `--claude-levels` set the two choices. `--remove` now deletes the Start with Windows task itself, with one administrator prompt, instead of asking you to turn it off first. A new install starts with the background at 90% opacity (was 80%). Existing installs keep their own settings.
 - 1.0.0: First public version, with `install.py` as its installer and `--render --demo` for pictures with made-up readings.
