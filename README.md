@@ -54,7 +54,7 @@ Claude clones the repo, finds the tool's row and its README, and installs it. Ev
 
 Claude never asks you for a token, password or key in the chat. A tool that needs one has its installer ask for it in your own terminal, so it never passes through the chat.
 
-The same rules are in the repo's [`CLAUDE.md`](CLAUDE.md), which Claude Code reads when it works in the clone. To install a tool yourself instead, follow [Installing a Tool](#installing-a-tool).
+The same rules are in the repo's [`AGENTS.md`](AGENTS.md), which coding agents read when they work in the clone. To install a tool yourself instead, follow [Installing a Tool](#installing-a-tool).
 
 ## Installing a Tool
 
@@ -154,7 +154,7 @@ Tools listed in the release workflow's `BUMP_FOLDERS` (for now only Sketch) skip
 | Path | What it holds |
 |---|---|
 | `<kind>/<tool>/` | One folder per tool, inside the folder for its kind (`skills/`, `instructions/`, `extensions/` or `apps/`; output styles go in `instructions/`, and mods and hooks in `extensions/`), with its own README, `install.py` and `config.example.json` where it needs one. A tool that is more than one kind sits where its main part belongs: a skill that comes with a hook is in `skills/`. Link to a tool as [Linking to a Tool](#linking-to-a-tool) says |
-| `CLAUDE.md` | The rules Claude Code follows when it installs, updates or removes a tool from the clone (see [Installing with Claude Code](#installing-with-claude-code)) |
+| `AGENTS.md` | The rules coding agents follow when they install, update or remove a tool from the clone (see [Installing with Claude Code](#installing-with-claude-code)) |
 | `.github/template/` | The starting point for a new tool |
 | `.claude-plugin/marketplace.json` | Makes the repo the `toolbox` plugin marketplace, listing each mod and its folder in `extensions/`. A mod's folder moving means changing its `source` here |
 | `.github/workflows/secret-scan.yml` | Scans every push for secrets with [gitleaks](https://github.com/gitleaks/gitleaks), and checks that no two tool folders share a name |

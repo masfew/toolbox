@@ -117,6 +117,9 @@ ALLOWED = [
     (None, re.compile(START + r"(?=BotFather(?![\w.-]))")),
     # CLAUDE.md import lines for an installed tool's files, which name no user.
     (None, re.compile(START + r"(?=~/\.claude/tools/)")),
+    # The import line at the top of a CLAUDE.md that sits beside an AGENTS.md (\x40AGENTS.md), which names no user.
+    ("CLAUDE.md", re.compile(r"^\x40AGENTS\.md$")),
+    ("*/CLAUDE.md", re.compile(r"^\x40AGENTS\.md$")),
     # npm package scopes (\x40scope/package), in package files and imports.
     (None, re.compile(START + r"(?=[a-z0-9~-][a-z0-9._~-]*/[a-z0-9._~-])")),
     # The header line Cargo writes at the top of every Cargo.lock.

@@ -205,7 +205,7 @@ The code is in `src/Vitals/`:
 - `DemoData.cs`: the made-up readings for `--render --demo`.
 - `Setup/`: Vitals Setup (`SetupWindow.xaml` for the window, `Installer.cs` for the steps, `SetupRunner.cs` for `--setup`'s options).
 
-To work on it, build with `dotnet build src/Vitals -c Release` and run `src/Vitals/bin/Release/net10.0-windows/Vitals.exe --no-elevate`. [CLAUDE.md](CLAUDE.md) lists the traps.
+To work on it, build with `dotnet build src/Vitals -c Release` and run `src/Vitals/bin/Release/net10.0-windows/Vitals.exe --no-elevate`. [AGENTS.md](AGENTS.md) lists the traps.
 
 ## Updating
 
