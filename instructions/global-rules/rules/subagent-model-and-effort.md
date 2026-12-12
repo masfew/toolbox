@@ -2,7 +2,7 @@
 
 Whether a task needs subagents at all is the session's call, even when the user says "use subagents if it helps": none, one or several are all fine answers.
 
-What uses up a plan's limits is the model and the count. A subagent (the Agent tool, or `agent()` in a workflow) otherwise reuses the session's model and effort, often the largest at high effort. So on every Agent call, pass both `model` and `effort` from this table; this is the user's standing instruction for both. When the user, a brief, a skill or a project's CLAUDE.md names a model or effort for that work, use theirs instead.
+What uses up a plan's limits is the model and the count. A subagent (the Agent tool, or `agent()` in a workflow) otherwise reuses the session's model and effort, often the largest at high effort. So on every Agent call, pass both `model` and `effort` from this table; this is the user's standing instruction for both. When the user, a brief, a skill or a project's AGENTS.md or CLAUDE.md names a model or effort for that work, use theirs instead.
 
 | The subagent's work | `model` | `effort` |
 |---|---|---|

@@ -1,6 +1,6 @@
 # global-rules
 
-Version 3.0.0. See the [changes](#changes) at the end.
+Version 3.0.1. See the [changes](#changes) at the end.
 
 ## What It Does
 
@@ -154,6 +154,7 @@ MIT. See the [LICENSE](https://github.com/masfew/toolbox/blob/main/LICENSE) file
 
 ## Changes
 
+- 3.0.1: The subagent rule now says a project's AGENTS.md or CLAUDE.md can name a model or effort for its work, since projects keep their instructions in AGENTS.md as well. Nothing to do: `git pull` brings it in, in a git clone, where the tool is a link to this folder.
 - 3.0.0: `rules/decide-dont-ask.md` is gone, so the tool holds only the subagent rule. Its author moved "Decide, don't ask", "Questions get answers" and "Context first, question last" into their own instructions to tailor them to one workflow. The last public version is tagged `global-rules-v2.0.1`; copy its `rules/decide-dont-ask.md` into your own `CLAUDE.md` if you want to keep using it. The subagent rule now says itself that a test run starting Claude sessions needs your go-ahead, which it had left to `decide-dont-ask.md`. **To do:** after `git pull`, rerun `python install.py` from this folder, which takes the old import lines out of `~/.claude/CLAUDE.md`. Until then they point at files that no longer exist. If you had only `decide-dont-ask`, the rerun stops and says to run `--remove` or `--only subagent-model-and-effort`.
 - 2.0.1: The subagent rule is shorter, with no change to which model and effort a subagent gets. It drops what Claude Code's own Agent tool description now says (when subagents help, and doing small lookups directly), and leaves asking before a test run that starts Claude sessions to case 2 of "Decide, don't ask", which already had it. It keeps the 10 and 5 subagent limit, so it still works installed on its own. Case 2 now says a test run that starts Claude sessions needs a go-ahead "even a cheap one on a small model", since without the subagent rule repeating it, sessions sometimes ran a small Haiku test suite unasked. Nothing to do: `git pull` picks it up.
 - 2.0.0: `rules/next-step-buttons.md` is gone: its rules are one bullet in the "Context first, question last" section of `rules/decide-dont-ask.md` (each option or next-step button does exactly what its label says, one action per option, separate questions for separate changes). Most of the file was about the desktop app's next-step box; the bullet keeps what applies to every question. **To do:** after `git pull`, rerun `python install.py` from this folder, which takes the old import line out of `~/.claude/CLAUDE.md` (and adds `decide-dont-ask` if you had only the buttons file). Until then that line points at a file that no longer exists. `--only next-step-buttons` still works and installs `decide-dont-ask`.
