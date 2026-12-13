@@ -1,14 +1,14 @@
 # global-rules
 
-Version 3.0.1. See the [changes](#changes) at the end.
+Version 3.1.0. See the [changes](#changes) at the end.
 
 ## What It Does
 
-A rule for every Claude Code session, added to your `~/.claude/CLAUDE.md`: every subagent Claude starts runs on a model and effort matched to its work, instead of on the session's own model, which is often the largest at high effort. Subagents for finding and reading files then cost a fraction of what they would, and the largest model is kept for work that needs it.
+A rule for every Claude Code session, added to your `~/.claude/CLAUDE.md`: every subagent Claude starts runs on a model and effort matched to its work, instead of on the session's own model, which is often the largest at high effort. Subagents for finding and reading files then cost a fraction of what they would, and the largest model is kept for work that needs it. The table also has columns for Codex and Antigravity, for setups where those agents read the same instructions (they don't load `~/.claude/CLAUDE.md` on their own).
 
 | File | What it changes |
 |---|---|
-| `rules/subagent-model-and-effort.md` | Every subagent gets a model and effort picked from a table by the kind of work: a small model for finding and reading, a mid-size one for summaries, routine edits and code that needs judgement, the largest only when the result has to match a full session or the problem is hard. Claude decides whether a task needs subagents at all, and asks before more than 10 for one task, more than 5 on the largest model, or a test run that starts Claude sessions |
+| `rules/subagent-model-and-effort.md` | Every subagent gets a model and effort picked from a table by the kind of work: a small model for finding and reading, a mid-size one for summaries, routine edits and code that needs judgement, the largest only when the result has to match a full session or the problem is hard. One column each for Claude Code, Codex and Antigravity. The session decides whether a task needs subagents at all, and asks before more than 10 for one task, more than 5 on the largest model, or a test run that starts agent sessions |
 
 Before and after, for a session asked to find every caller of a function across a large codebase:
 
@@ -154,6 +154,7 @@ MIT. See the [LICENSE](https://github.com/masfew/toolbox/blob/main/LICENSE) file
 
 ## Changes
 
+- 3.1.0: The subagent table has Codex and Antigravity columns beside Claude Code's: GPT-6 Luna, Sol and the largest GPT-6 model with a reasoning effort for Codex's `spawn_agent`, and Gemini 4 Neon at low, medium and high (the model name carries the effort, and high is the top) for Antigravity's `swarm` workers. A model a tool doesn't list falls back to the closest one it does. A subagent started on another agent uses that agent's column. Claude Code's column is unchanged. Nothing to do: `git pull` brings it in, in a git clone, where the tool is a link to this folder.
 - 3.0.1: The subagent rule now says a project's AGENTS.md or CLAUDE.md can name a model or effort for its work, since projects keep their instructions in AGENTS.md as well. Nothing to do: `git pull` brings it in, in a git clone, where the tool is a link to this folder.
 - 3.0.0: `rules/decide-dont-ask.md` is gone, so the tool holds only the subagent rule. Its author moved "Decide, don't ask", "Questions get answers" and "Context first, question last" into their own instructions to tailor them to one workflow. The last public version is tagged `global-rules-v2.0.1`; copy its `rules/decide-dont-ask.md` into your own `CLAUDE.md` if you want to keep using it. The subagent rule now says itself that a test run starting Claude sessions needs your go-ahead, which it had left to `decide-dont-ask.md`. **To do:** after `git pull`, rerun `python install.py` from this folder, which takes the old import lines out of `~/.claude/CLAUDE.md`. Until then they point at files that no longer exist. If you had only `decide-dont-ask`, the rerun stops and says to run `--remove` or `--only subagent-model-and-effort`.
 - 2.0.1: The subagent rule is shorter, with no change to which model and effort a subagent gets. It drops what Claude Code's own Agent tool description now says (when subagents help, and doing small lookups directly), and leaves asking before a test run that starts Claude sessions to case 2 of "Decide, don't ask", which already had it. It keeps the 10 and 5 subagent limit, so it still works installed on its own. Case 2 now says a test run that starts Claude sessions needs a go-ahead "even a cheap one on a small model", since without the subagent rule repeating it, sessions sometimes ran a small Haiku test suite unasked. Nothing to do: `git pull` picks it up.
