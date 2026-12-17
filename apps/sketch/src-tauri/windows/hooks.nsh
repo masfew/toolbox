@@ -136,6 +136,28 @@ FunctionEnd
 ; Tells every running capture helper to quit (its hidden window's class is SketchCaptureHelper), so
 ; its file can be replaced or deleted. Each quits as soon as its window closes.
 !macro SKETCH_STOP_HELPERS
+  ; The helper's log (helper.log, src-tauri/src/helperlog.rs) says who asked it to quit.
+  FindWindow $R8 "SketchCaptureHelper"
+  ${If} $R8 <> 0
+    ReadEnvStr $R7 LOCALAPPDATA
+    ClearErrors
+    FileOpen $R6 "$R7\${BUNDLEID}\helper.log" a
+    ${IfNot} ${Errors}
+      FileSeek $R6 0 END
+      System::Call '*(&i2,&i2,&i2,&i2,&i2,&i2,&i2,&i2)p.R5'
+      System::Call 'kernel32::GetLocalTime(p R5)'
+      System::Call '*$R5(&i2.R0,&i2.R1,&i2,&i2.R2,&i2.R3,&i2.R4,&i2.R7,&i2)'
+      System::Free $R5
+      IntFmt $R1 "%02d" $R1
+      IntFmt $R2 "%02d" $R2
+      IntFmt $R3 "%02d" $R3
+      IntFmt $R4 "%02d" $R4
+      IntFmt $R7 "%02d" $R7
+      System::Call 'kernel32::GetCurrentProcessId()i.R5'
+      FileWrite $R6 "[$R0-$R1-$R2 $R3:$R4:$R7] setup $R5: stops the helper to install or uninstall Sketch$\n"
+      FileClose $R6
+    ${EndIf}
+  ${EndIf}
   StrCpy $R9 0
   ${Do}
     FindWindow $R8 "SketchCaptureHelper"
@@ -151,7 +173,15 @@ FunctionEnd
   Sleep 300
 !macroend
 
+; The helper's minute check (a Task Scheduler task, helper.rs `set_check`) goes first, so it can't
+; start the old helper again mid-install. The helper the install starts makes it again.
+!macro SKETCH_REMOVE_CHECK
+  nsExec::Exec 'schtasks /Delete /F /TN "Sketch Capture Check"'
+  Pop $R0
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
+  !insertmacro SKETCH_REMOVE_CHECK
   !insertmacro SKETCH_STOP_HELPERS
 !macroend
 
@@ -253,6 +283,7 @@ FunctionEnd
 !macro NSIS_HOOK_PREUNINSTALL
   !insertmacro SKETCH_KEEP_DATA_CHOICE
   StrCpy $DeleteAppDataCheckboxState 0 ; Tauri's own removal stays off: NSIS_HOOK_POSTUNINSTALL does it
+  !insertmacro SKETCH_REMOVE_CHECK
   !insertmacro SKETCH_STOP_HELPERS
   Delete "$INSTDIR\sketch-capture.exe"
   ; An update runs the old uninstaller with /UPDATE: keep everything, the new install writes it again.

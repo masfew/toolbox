@@ -2,6 +2,7 @@ mod capture;
 mod clip;
 mod cutout;
 mod helper;
+mod helperlog;
 mod instance;
 mod layout;
 mod mouse;

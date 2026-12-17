@@ -33,6 +33,7 @@ extern "system" {
 #[link(name = "user32")]
 extern "system" {
     fn MessageBoxW(hwnd: isize, text: *const u16, caption: *const u16, kind: u32) -> i32;
+    fn FindWindowW(class: *const u16, title: *const u16) -> isize;
 }
 
 const SYNCHRONIZE: u32 = 0x0010_0000;
@@ -115,11 +116,40 @@ fn clean_up(root: &Path, keep: &HashSet<String>) {
     }
 }
 
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
 fn say(text: &str) {
-    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
     unsafe {
         MessageBoxW(0, wide(text).as_ptr(), wide("Sketch").as_ptr(), 0x30);
     }
+}
+
+/// The same hash as Sketch's `instance::key_hash` (FNV-1a of the lower-cased text), which names the
+/// helper's window after its data folder. A test in each keeps the two the same.
+fn key_hash(key: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in key.to_lowercase().bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
+}
+
+/// The data folder, worked out as Sketch's `default_data_dir` does: `--data-dir=`, then
+/// `SKETCH_DATA_DIR`, then `%LOCALAPPDATA%\app.sketch.desktop`.
+fn data_dir(args: &[OsString]) -> PathBuf {
+    args.iter()
+        .find_map(|a| a.to_str().and_then(|a| a.strip_prefix("--data-dir=")).map(PathBuf::from))
+        .or_else(|| env::var_os("SKETCH_DATA_DIR").map(PathBuf::from))
+        .unwrap_or_else(|| env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("app.sketch.desktop"))
+}
+
+/// Whether the capture helper for this data folder is running: its hidden window is there.
+fn helper_running(args: &[OsString]) -> bool {
+    let title = format!("sketch-capture-{}", key_hash(&data_dir(args).to_string_lossy()));
+    unsafe { FindWindowW(wide("SketchCaptureHelper").as_ptr(), wide(&title).as_ptr()) != 0 }
 }
 
 fn main() {
@@ -131,6 +161,15 @@ fn main() {
         args.drain(i..(i + 2).min(args.len()));
     }
     let helper = args.iter().position(|a| a == "--capture-helper").map(|i| args.remove(i)).is_some();
+    // The minute check (Task Scheduler, every minute): start the helper only if it has gone, and
+    // tell it so. Nothing else, so the check costs one short process a minute.
+    let check = args.iter().position(|a| a == "--if-gone").map(|i| args.remove(i)).is_some();
+    if check {
+        if !helper || helper_running(&args) {
+            return;
+        }
+        args.push(OsString::from("--from-check"));
+    }
     let Some(root) = env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)) else { return };
     // The caller's working folder, so a relative file name still opens, unless it's inside the
     // install folder: a version folder used as a working folder couldn't be deleted.
@@ -179,6 +218,29 @@ fn main() {
         say("Sketch couldn't find a version of itself to open. Install Sketch again to fix it.");
     }
 
+    if check {
+        return;
+    }
     let keep: HashSet<String> = [wanted, previous, started].into_iter().flatten().collect();
     clean_up(&root, &keep);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_helper_window_is_named_as_sketch_names_it() {
+        // The same value as helper.rs's test of `instance::key_hash`.
+        assert_eq!(key_hash(r"D:\Data\app.sketch.desktop"), KEY_HASH_EXAMPLE);
+        assert_eq!(key_hash("ABC"), key_hash("abc"));
+    }
+
+    const KEY_HASH_EXAMPLE: &str = "e563ba321e59869e";
+
+    #[test]
+    fn the_data_folder_comes_from_the_argument_first() {
+        let args = vec![OsString::from("--from-check"), OsString::from(r"--data-dir=D:\scratch\data")];
+        assert_eq!(data_dir(&args), PathBuf::from(r"D:\scratch\data"));
+    }
 }

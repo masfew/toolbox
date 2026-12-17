@@ -31,7 +31,7 @@ use std::time::{Duration, SystemTime};
 use serde::{Deserialize, Serialize};
 
 use crate::capture::{self, Shot};
-use crate::{instance, note};
+use crate::{helperlog, instance, note};
 
 /// The helper's file name, next to `sketch.exe`.
 pub const HELPER_EXE: &str = "sketch-capture.exe";
@@ -40,6 +40,14 @@ const CLASS: &str = "SketchCaptureHelper";
 /// The sign-in entry that starts the helper.
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "Sketch Capture";
+/// The Task Scheduler task that starts the helper again within a minute when it has gone (the
+/// installer deletes it by this name too, `windows/hooks.nsh`).
+const CHECK_TASK: &str = "Sketch Capture Check";
+/// Written by `stop` and removed by `start`: Sketch is restarting the helper, so the minute check
+/// leaves it to Sketch rather than starting one with the settings from before.
+const STOPPING: &str = "helper-stopping.txt";
+/// How long `STOPPING` counts: a Sketch that stopped the helper and then ended leaves it behind.
+const STOPPING_FOR: Duration = Duration::from_secs(60);
 
 /// What happens once a capture is picked.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -290,15 +298,26 @@ pub fn start(dir: &Path) -> Result<(), String> {
         if imp::ask_to_retire(&tag(dir)) {
             return Ok(());
         }
-        stop(dir);
+        stop(dir, "a helper from another version of Sketch is running");
     }
+    let _ = fs::remove_file(dir.join(STOPPING));
     let exe = helper_exe().filter(|p| p.exists()).ok_or("sketch-capture.exe is missing, so capture keys can't work. Reinstall Sketch.")?;
     let _ = fs::remove_file(error_path(dir));
     let mut cmd = std::process::Command::new(exe);
     if let Some(over) = crate::data_dir_override() {
         cmd.arg(format!("--data-dir={}", over.to_string_lossy()));
     }
-    let mut child = cmd.spawn().map_err(|e| format!("Couldn't start the capture helper: {e}"))?;
+    // Out of Sketch's job, if it has one: a Sketch started from a terminal or an app that closes its
+    // whole group of programs at once took its helper with it (13 Dec 2026). The helper outlives
+    // Sketch on purpose.
+    #[cfg(windows)]
+    let spawned = {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0100_0000).spawn().or_else(|_| cmd.creation_flags(0).spawn())
+    };
+    #[cfg(not(windows))]
+    let spawned = cmd.spawn();
+    let mut child = spawned.map_err(|e| format!("Couldn't start the capture helper: {e}"))?;
     for _ in 0..100 {
         if running(dir) {
             return Ok(());
@@ -311,23 +330,37 @@ pub fn start(dir: &Path) -> Result<(), String> {
     Err(fs::read_to_string(error_path(dir)).unwrap_or_else(|_| "The capture helper didn't start.".into()))
 }
 
-/// Tells the helper to quit, and waits until it has.
-pub fn stop(dir: &Path) {
+/// Tells the helper to quit, and waits until it has. `why` goes in the helper's log.
+pub fn stop(dir: &Path, why: &str) {
     #[cfg(windows)]
-    imp::stop(&tag(dir));
+    if imp::find(&tag(dir)).is_some() {
+        let _ = fs::write(dir.join(STOPPING), why);
+        helperlog::write(dir, "sketch", &format!("stops the helper: {why}"));
+        if let Some(pid) = imp::stop(&tag(dir)) {
+            helperlog::write(dir, "sketch", &format!("ended helper {pid}, which didn't quit within 3 seconds of being asked"));
+        }
+    }
     #[cfg(not(windows))]
-    let _ = dir;
+    let _ = (dir, why);
+}
+
+/// Whether Sketch stopped the helper in the last minute and is about to start it again.
+fn sketch_restarting(dir: &Path) -> bool {
+    fs::metadata(dir.join(STOPPING)).and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok()).is_some_and(|age| age < STOPPING_FOR)
 }
 
 /// Starts the helper when you sign in to Windows, or stops doing so. Checks (a data folder of their
 /// own) write a stand-in file instead, so they never touch the user's sign-in entries.
+/// Taking the entry out also takes out the minute check (`set_check`), which only the helper makes.
 fn set_run_entry(on: bool) -> Result<(), String> {
     if let Some(over) = crate::data_dir_override() {
         let file = over.join("run-entry.txt");
         return if on {
             fs::write(&file, run_command().unwrap_or_default().as_bytes()).map_err(|e| e.to_string())
         } else {
-            let _ = fs::remove_file(&file);
+            if fs::remove_file(&file).is_ok() {
+                set_check(false);
+            }
             Ok(())
         };
     }
@@ -336,12 +369,117 @@ fn set_run_entry(on: bool) -> Result<(), String> {
         if on {
             imp::reg_set(RUN_KEY, RUN_VALUE, &run_command().ok_or("no exe path")?)
         } else {
-            imp::reg_delete(RUN_KEY, RUN_VALUE);
+            // Only when there was an entry, so Sketch doesn't start Task Scheduler on every start.
+            if imp::reg_delete(RUN_KEY, RUN_VALUE) {
+                set_check(false);
+            }
             Ok(())
         }
     }
     #[cfg(not(windows))]
     Ok(())
+}
+
+/// The minute check (16 Dec 2026): a Task Scheduler task that runs the launcher with `--capture-helper
+/// --if-gone` every minute. The launcher looks for the helper's window and, when it's gone, starts it
+/// again (with `--from-check`, so its log says so). Only in the install layout, which has a launcher.
+/// Checks (a data folder of their own) get a stand-in file, `check-task.xml`, unless test hooks name
+/// a real task to make (`SKETCH_TEST_CHECK_TASK`), which the check deletes afterwards.
+fn set_check(on: bool) {
+    let Some(root) = crate::layout::install_root() else { return };
+    let dir = crate::default_data_dir();
+    let name = match crate::data_dir_override() {
+        None => CHECK_TASK.to_string(),
+        Some(over) => {
+            let hooks = std::env::var("SKETCH_TEST_HOOKS").is_ok_and(|v| v == "1");
+            match std::env::var("SKETCH_TEST_CHECK_TASK").ok().filter(|n| hooks && !n.is_empty()) {
+                Some(name) => name,
+                None => {
+                    let file = over.join("check-task.xml");
+                    let _ = if on { fs::write(&file, check_task_xml(root, Some(over))) } else { fs::remove_file(&file) };
+                    return;
+                }
+            }
+        }
+    };
+    #[cfg(windows)]
+    {
+        let result = if on { imp::task_set(&name, &check_task_xml(root, crate::data_dir_override().map(|p| p.as_path())), &dir) } else { imp::task_delete(&name) };
+        if let Err(e) = result {
+            helperlog::helper(&dir, &format!("couldn't {} the minute check ({name}): {e}", if on { "set up" } else { "remove" }));
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (name, dir);
+}
+
+/// Escapes text for an XML element.
+fn xml_text(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
+}
+
+/// The minute check's task, for `schtasks /Create /XML`. It runs only while the user is signed in (the
+/// helper needs their desktop), on battery too, and never more than one at a time.
+fn check_task_xml(root: &Path, data_dir: Option<&Path>) -> String {
+    let launcher = root.join(crate::layout::LAUNCHER_EXE);
+    let mut args = "--capture-helper --if-gone".to_string();
+    if let Some(d) = data_dir {
+        args.push_str(&format!(" \"--data-dir={}\"", d.to_string_lossy()));
+    }
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Starts Sketch's capture helper again if it has stopped, so the capture keys keep working. It looks once a minute and does nothing while the helper runs. Sketch removes it when the helper has nothing to do, and when Sketch is uninstalled.</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <TimeTrigger>
+      <Repetition>
+        <Interval>PT1M</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
+      <StartBoundary>2026-01-01T00:00:00</StartBoundary>
+      <Enabled>true</Enabled>
+    </TimeTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>false</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT5M</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{}</Command>
+      <Arguments>{}</Arguments>
+      <WorkingDirectory>{}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
+"#,
+        xml_text(&launcher.to_string_lossy()),
+        xml_text(&args),
+        xml_text(&root.to_string_lossy()),
+    )
 }
 
 /// Whether the helper keeps the install up to date while Sketch is closed: the switch is on, and
@@ -360,12 +498,12 @@ fn wanted(settings: &Settings) -> bool {
 /// running helper's settings changed, and it reads them only as it starts.
 fn apply(dir: &Path, settings: &Settings, restart: bool) -> Result<(), String> {
     if !wanted(settings) {
-        stop(dir);
+        stop(dir, "capture has no keys and background updates are off");
         return set_run_entry(false);
     }
     set_run_entry(true)?;
     if restart {
-        stop(dir);
+        stop(dir, "its settings changed, so it starts again with them");
     }
     start(dir)
 }
@@ -388,7 +526,7 @@ pub fn set_keys(dir: &Path, keys: Option<String>, paste_keys: Option<(u32, u32)>
         return Err(PRINT_SCREEN_TAKEN.into());
     }
     // The helper holds the keys it has now, so they'd look taken.
-    stop(dir);
+    stop(dir, "new capture keys are being tried");
     if capture::hotkey_taken(wanted.0, wanted.1) {
         let _ = apply(dir, &settings, false);
         return Err(format!("Another app already uses {}. Pick other keys.", keys.replace("PrintScreen", "Print Screen")));
@@ -510,8 +648,17 @@ pub fn main() {
     }
     capture::dpi_aware();
     let dir = crate::default_data_dir();
+    // Asked before the log's first line makes the folder look used.
+    let new = is_new(&dir);
+    log_panics(dir.clone());
+    let from_check = std::env::args().any(|a| a == "--from-check");
+    helperlog::helper(&dir, &format!("started{}: {}", if from_check { " by the minute check" } else { "" }, about_this_process()));
+    if from_check && sketch_restarting(&dir) {
+        end(&dir, "Sketch is restarting the helper itself, so the minute check leaves it to Sketch");
+        return;
+    }
     // The installer starts the helper after a new install, maybe before Sketch's first start.
-    if is_new(&dir) {
+    if new {
         claim_defaults(&dir);
     }
     let settings = load(&dir);
@@ -521,16 +668,34 @@ pub fn main() {
         // Nothing to do. The installer starts the helper after every install, and a sign-in entry
         // may be left from before, so that goes too.
         let _ = set_run_entry(false);
+        end(&dir, "nothing to do (capture has no keys and background updates are off), so it quits and won't start at sign-in");
         return;
     }
-    let Some(sketch) = sketch_exe() else { return };
+    let Some(sketch) = sketch_exe() else {
+        end(&dir, "couldn't work out where sketch.exe is");
+        return;
+    };
     #[cfg(windows)]
     {
         let tag = tag(&dir);
         // One helper per data folder: a second start (the sign-in entry and Sketch at once) quits.
-        let Some(_mutex) = imp::claim(&tag) else { return };
+        let Some(_mutex) = imp::claim(&tag) else {
+            end(&dir, "another helper is already running for this data folder");
+            return;
+        };
+        // Now the only helper: if the one before ended without a word, it was ended from outside.
+        if let Some((pid, at)) = helperlog::silent_end(&helperlog::read(&dir)) {
+            helperlog::helper(
+                &dir,
+                &format!("the helper before (pid {pid}, last heard from {at}) ended without saying why: something ended it from outside (Task Manager, taskkill /F, the group of programs it was started from closing, or Windows) or it crashed hard"),
+            );
+        }
+        helperlog::helper(&dir, helperlog::RUNNING);
         // After an install, before Sketch has started, only the helper is there to make it.
-        let _ = set_run_entry(true);
+        if let Err(e) = set_run_entry(true) {
+            helperlog::helper(&dir, &format!("couldn't add the sign-in entry: {e}"));
+        }
+        set_check(true);
         imp::com_init();
         clean_old(&dir);
         // Notifications left in the notification centre by Sketch before F12, which do nothing
@@ -545,7 +710,8 @@ pub fn main() {
             crate::update::run_in_helper(dir.clone());
         }
         // Keys another app took are no reason to stop updating.
-        imp::serve(&tag, keys, updates, &error_path(&dir));
+        imp::serve(&tag, keys, settings.keys.as_deref().unwrap_or(""), updates, &error_path(&dir));
+        end(&dir, "its window closed for a reason it didn't hear");
         note::close_all();
         if HANDING_OVER.load(Ordering::SeqCst) {
             start_successor();
@@ -553,6 +719,49 @@ pub fn main() {
     }
     #[cfg(not(windows))]
     let _ = (keys, sketch);
+}
+
+/// Logs why the helper is ending, once: the first reason is the real one.
+fn end(dir: &Path, why: &str) {
+    static ENDED: AtomicBool = AtomicBool::new(false);
+    if !ENDED.swap(true, Ordering::SeqCst) {
+        helperlog::helper(dir, &format!("{} {why}", helperlog::END));
+    }
+}
+
+/// A line in the log from the helper's window, which has no data folder of its own.
+fn helper_note(text: &str) {
+    if let Some(h) = HELPER.get() {
+        helperlog::helper(&h.dir, text);
+    }
+}
+
+/// `end` from the helper's window.
+fn end_here(why: &str) {
+    if let Some(h) = HELPER.get() {
+        end(&h.dir, why);
+    }
+}
+
+/// A panic ends the helper at once (`panic = "abort"`), so it's logged on the way.
+fn log_panics(dir: PathBuf) {
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        end(&dir, &format!("crashed: {info}"));
+        before(info);
+    }));
+}
+
+/// The version, and who started this helper and how, for the log.
+fn about_this_process() -> String {
+    let stamp = crate::stamp::get();
+    let commit = if stamp.commit.is_empty() { "no build stamp".to_string() } else { stamp.commit.chars().take(7).collect() };
+    let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    #[cfg(windows)]
+    let more = format!(", {}, {}", imp::parent(), imp::job());
+    #[cfg(not(windows))]
+    let more = String::new();
+    format!("version {} ({commit}), {exe}{more}", env!("CARGO_PKG_VERSION"))
 }
 
 /// The keys were pressed.
@@ -762,20 +971,94 @@ mod imp {
         }
     }
 
-    pub fn stop(tag: &str) {
-        let Some(hwnd) = find(tag) else { return };
+    /// Some(pid) when the helper didn't quit when asked and was ended.
+    pub fn stop(tag: &str) -> Option<u32> {
+        let hwnd = find(tag)?;
         unsafe {
             let mut pid = 0;
             GetWindowThreadProcessId(hwnd, Some(&mut pid as *mut u32));
             let process = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid).ok();
             let _ = SendMessageTimeoutW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 2000, None);
+            let mut ended = None;
             if let Some(p) = process {
                 if WaitForSingleObject(p, 3000) != windows::Win32::Foundation::WAIT_OBJECT_0 {
                     let _ = TerminateProcess(p, 1);
                     let _ = WaitForSingleObject(p, 1000);
+                    ended = Some(pid);
                 }
                 let _ = CloseHandle(p);
             }
+            ended
+        }
+    }
+
+    /// Makes or replaces a Task Scheduler task from its XML, through `schtasks` (no window). The XML
+    /// goes through a file, UTF-16 as the XML says.
+    pub fn task_set(name: &str, xml: &str, dir: &std::path::Path) -> Result<(), String> {
+        let file = dir.join(format!("check-task.{}.xml", std::process::id()));
+        let bytes: Vec<u8> = [0xff, 0xfe].into_iter().chain(xml.encode_utf16().flat_map(|u| u.to_le_bytes())).collect();
+        std::fs::write(&file, bytes).map_err(|e| e.to_string())?;
+        let out = crate::shell::quiet("schtasks.exe").args(["/Create", "/F", "/TN", name, "/XML"]).arg(&file).output();
+        let _ = std::fs::remove_file(&file);
+        let out = out.map_err(|e| e.to_string())?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(crate::update::first_line(&String::from_utf8_lossy(&out.stderr)))
+        }
+    }
+
+    pub fn task_delete(name: &str) -> Result<(), String> {
+        let out = crate::shell::quiet("schtasks.exe").args(["/Delete", "/F", "/TN", name]).output().map_err(|e| e.to_string())?;
+        // A task that isn't there is gone already.
+        let err = String::from_utf8_lossy(&out.stderr);
+        if out.status.success() || err.contains("cannot find") {
+            Ok(())
+        } else {
+            Err(crate::update::first_line(&err))
+        }
+    }
+
+    /// The process that started this one: `parent 1234 (explorer.exe)`.
+    pub fn parent() -> String {
+        use windows::Win32::System::Diagnostics::ToolHelp::*;
+        unsafe {
+            let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return "parent unknown".into() };
+            let mut list: Vec<(u32, u32, String)> = Vec::new();
+            let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+            let mut ok = Process32FirstW(snap, &mut entry).is_ok();
+            while ok {
+                let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+                list.push((entry.th32ProcessID, entry.th32ParentProcessID, String::from_utf16_lossy(&entry.szExeFile[..len])));
+                ok = Process32NextW(snap, &mut entry).is_ok();
+            }
+            let _ = CloseHandle(snap);
+            let me = GetCurrentProcessId();
+            let Some(&(_, parent, _)) = list.iter().find(|p| p.0 == me) else { return "parent unknown".into() };
+            match list.iter().find(|p| p.0 == parent) {
+                Some((_, _, name)) => format!("parent {parent} ({name})"),
+                None => format!("parent {parent} (already ended)"),
+            }
+        }
+    }
+
+    /// Whether this process is in a job (a group of programs that can be ended together), and whether
+    /// closing it ends this one.
+    pub fn job() -> String {
+        use windows::Win32::System::JobObjects::*;
+        unsafe {
+            let mut inside = windows::core::BOOL(0);
+            if IsProcessInJob(GetCurrentProcess(), None, &mut inside).is_err() || !inside.as_bool() {
+                return "not in a job".into();
+            }
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            let size = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+            if QueryInformationJobObject(None, JobObjectExtendedLimitInformation, &mut info as *mut _ as *mut _, size, None).is_err() {
+                return "in a job".into();
+            }
+            let flags = info.BasicLimitInformation.LimitFlags;
+            let kills = flags.contains(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE);
+            format!("in a job{}", if kills { " that ends it when the job closes" } else { "" })
         }
     }
 
@@ -814,28 +1097,62 @@ mod imp {
             }
             WM_TEST_WATCHING if test_hooks() => return LRESULT(crate::shift_tap::watching() as isize),
             WM_RETIRE => return LRESULT(super::retire_later() as isize),
-            WM_HAND_OVER | WM_CLOSE => {
+            WM_HAND_OVER => {
+                super::end_here("handing over to the newer version's helper");
                 let _ = DestroyWindow(hwnd);
             }
-            WM_ENDSESSION if wparam.0 != 0 => {
-                // Signing out: the process ends without WM_DESTROY, so tidy the notifications now.
-                crate::note::close_all();
+            WM_CLOSE => {
+                // Windows doesn't say who sent it: Sketch and the installer log a line first.
+                let how = if InSendMessageEx(None) & ISMEX_SEND != 0 { "sent by another program" } else { "posted" };
+                super::end_here(&format!("asked to quit (WM_CLOSE, {how})"));
+                let _ = DestroyWindow(hwnd);
             }
+            WM_QUERYENDSESSION => {
+                super::helper_note(&format!("Windows asks whether it can end the session ({})", session(lparam)));
+                return LRESULT(1);
+            }
+            WM_ENDSESSION if wparam.0 != 0 => {
+                // The process ends without WM_DESTROY, so tidy the notifications now.
+                crate::note::close_all();
+                if lparam.0 as u32 & ENDSESSION_CLOSEAPP != 0 {
+                    // Restart Manager asks programs to close so an installer can replace files they
+                    // use; it ends those that don't. The minute check brings the helper back.
+                    super::end_here(&format!("closed by Windows Restart Manager ({})", session(lparam)));
+                    let _ = DestroyWindow(hwnd);
+                } else {
+                    super::end_here(&format!("Windows is ending the session ({})", session(lparam)));
+                }
+            }
+            WM_ENDSESSION => super::helper_note("Windows didn't end the session after all"),
             WM_DESTROY => PostQuitMessage(0),
             _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
         }
         LRESULT(0)
     }
 
+    /// What `WM_QUERYENDSESSION` and `WM_ENDSESSION` say about why.
+    fn session(lparam: LPARAM) -> &'static str {
+        let flags = lparam.0 as u32;
+        if flags & ENDSESSION_CLOSEAPP != 0 {
+            "an installer or update needs a file it uses"
+        } else if flags & ENDSESSION_LOGOFF != 0 {
+            "signing out"
+        } else {
+            "shutting down or restarting"
+        }
+    }
+
     /// Makes the hidden window, holds the keys (if any) and runs until told to quit. Keys it can't
-    /// hold are written to `error_file` for Settings, and end it unless `keep`.
-    pub fn serve(tag: &str, keys: Option<(u32, u32)>, keep: bool, error_file: &std::path::Path) {
-        if let Err(e) = try_serve(tag, keys, keep, error_file) {
+    /// hold are written to `error_file` for Settings, and end it unless `keep`. `named`: the keys as
+    /// Settings shows them, for the log.
+    pub fn serve(tag: &str, keys: Option<(u32, u32)>, named: &str, keep: bool, error_file: &std::path::Path) {
+        if let Err(e) = try_serve(tag, keys, named, keep, error_file) {
+            super::end_here(&e);
             let _ = std::fs::write(error_file, e);
         }
     }
 
-    fn try_serve(tag: &str, keys: Option<(u32, u32)>, keep: bool, error_file: &std::path::Path) -> Result<(), String> {
+    fn try_serve(tag: &str, keys: Option<(u32, u32)>, named: &str, keep: bool, error_file: &std::path::Path) -> Result<(), String> {
         unsafe {
             let instance = GetModuleHandleW(None).map_err(|e| e.to_string())?;
             let class = HSTRING::from(CLASS);
@@ -851,17 +1168,25 @@ mod imp {
             // (Sketch, the installer) can find it.
             let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, &class, &HSTRING::from(tag), WS_POPUP, 0, 0, 0, 0, None, None, Some(instance.into()), None)
                 .map_err(|e| e.to_string())?;
-            if let Some((mods, vk)) = keys {
-                if RegisterHotKey(Some(hwnd), 1, HOT_KEY_MODIFIERS(mods) | MOD_NOREPEAT, vk).is_ok() {
-                    let _ = std::fs::remove_file(error_file);
-                } else {
-                    let taken = "Another app took the capture keys, so they don't work right now. Pick other keys in Settings.";
-                    if !keep {
-                        let _ = DestroyWindow(hwnd);
-                        return Err(taken.into());
+            match keys {
+                Some((mods, vk)) => {
+                    if RegisterHotKey(Some(hwnd), 1, HOT_KEY_MODIFIERS(mods) | MOD_NOREPEAT, vk).is_ok() {
+                        let _ = std::fs::remove_file(error_file);
+                        super::helper_note(&format!("holding the capture keys {named}{}", if keep { ", and keeping Sketch up to date" } else { "" }));
+                    } else {
+                        let taken = "Another app took the capture keys, so they don't work right now. Pick other keys in Settings.";
+                        if !keep {
+                            let _ = DestroyWindow(hwnd);
+                            // Stays ended until the next sign-in, Sketch start or new keys, as before the minute check,
+                            // rather than starting and failing again every minute.
+                            super::set_check(false);
+                            return Err(taken.into());
+                        }
+                        super::helper_note(&format!("couldn't hold the capture keys {named}: another app has them; still keeping Sketch up to date"));
+                        let _ = std::fs::write(error_file, taken);
                     }
-                    let _ = std::fs::write(error_file, taken);
                 }
+                None => super::helper_note("no capture keys; keeping Sketch up to date"),
             }
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -913,10 +1238,9 @@ mod imp {
         }
     }
 
-    pub fn reg_delete(key: &str, value: &str) {
-        unsafe {
-            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(key), &HSTRING::from(value));
-        }
+    /// True when there was a value to delete.
+    pub fn reg_delete(key: &str, value: &str) -> bool {
+        unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(key), &HSTRING::from(value)).is_ok() }
     }
 
     pub fn reg_dword(key: &str, value: &str) -> Option<u32> {
@@ -998,6 +1322,23 @@ mod tests {
     #[test]
     fn the_default_keys_are_a_capture_key() {
         assert_eq!(parse_keys(DEFAULT_KEYS), Some((1 | 4, b'S' as u32)));
+    }
+
+    #[test]
+    fn the_window_name_hash_matches_the_launchers() {
+        // sketch-launcher.rs finds the helper's window with its own copy of this hash.
+        assert_eq!(instance::key_hash(r"D:\Data\app.sketch.desktop"), "e563ba321e59869e");
+    }
+
+    #[test]
+    fn the_minute_check_runs_the_launcher_and_escapes_paths() {
+        let xml = check_task_xml(Path::new(r"C:\Apps\R&D Sketch"), Some(Path::new(r"D:\data")));
+        assert!(xml.contains(r"<Command>C:\Apps\R&amp;D Sketch\sketch.exe</Command>"), "{xml}");
+        assert!(xml.contains(r"<Arguments>--capture-helper --if-gone &quot;--data-dir=D:\data&quot;</Arguments>"), "{xml}");
+        assert!(xml.contains("<Interval>PT1M</Interval>"));
+        assert!(xml.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
+        let real = check_task_xml(Path::new(r"C:\Sketch"), None);
+        assert!(real.contains("<Arguments>--capture-helper --if-gone</Arguments>"), "{real}");
     }
 
     #[test]

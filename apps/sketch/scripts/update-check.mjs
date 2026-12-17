@@ -6,7 +6,8 @@
 //     holding an old single-exe Sketch.
 //  2. Through the launcher, Sketch opens the version current.json names, its window's relaunch
 //     command is the launcher, the capture helper's sign-in entry goes through the launcher, and
-//     `--capture-helper` starts the current version's helper.
+//     `--capture-helper` starts the current version's helper. The helper's minute check (its
+//     stand-in task file) leaves a running helper alone and brings back one ended from outside.
 //  3. A new commit on the clone's origin/main is built in the background, in its own worktree
 //     (without an uncommitted edit, and in place of a leftover build folder from another clone), and
 //     staged as a new version folder with current.json naming it, while the running Sketch keeps
@@ -300,6 +301,25 @@ SectionEnd
     spawn(launcher, ['--capture-helper'], { stdio: 'ignore', cwd: work, env, detached: true }).unref();
     await waitUntil('the helper from the sign-in entry', () => helpers().length === 1, 10_000);
     expect(same(helpers()[0], join(install, `app-${short(base)}`, 'sketch-capture.exe')), `Helper runs from ${helpers()[0]}`);
+    // The minute check (a stand-in for the Task Scheduler task here) runs the launcher with
+    // --if-gone: it leaves a running helper alone and brings back one that was ended from outside,
+    // whose log then says so.
+    await waitUntil('the minute check (stand-in)', () => existsSync(join(data, 'check-task.xml')), 5000);
+    const task = readFileSync(join(data, 'check-task.xml'), 'utf8');
+    expect(task.includes('\\sketch.exe</Command>') && task.includes('--capture-helper --if-gone'), `Minute check: ${task}`);
+    const helperPids = () => ps(`Get-Process sketch-capture -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '${install}\\*' } | ForEach-Object { $_.Id }; exit 0`).split(/\r?\n/).filter(Boolean);
+    const [first] = helperPids();
+    const runCheck = () => spawnSync(launcher, ['--capture-helper', '--if-gone'], { stdio: 'ignore', cwd: work, env, timeout: 10_000 });
+    runCheck();
+    await sleep(1500);
+    expect(helperPids().join() === first, `With the helper running, the minute check started another: ${helperPids().join()}`);
+    ps(`Stop-Process -Id ${first} -Force; exit 0`);
+    await waitUntil('the helper to be ended', () => helperPids().length === 0, 5000);
+    runCheck();
+    await waitUntil('the helper from the minute check', () => helperPids().length === 1, 10_000);
+    const log = readFileSync(join(data, 'helper.log'), 'utf8');
+    expect(log.includes('started by the minute check'), `helper.log doesn't say the minute check started it:\n${log}`);
+    expect(log.includes(`(pid ${first}, last heard from`), `helper.log doesn't say helper ${first} was ended from outside:\n${log}`);
   });
 
   await check("A build script's message makes Sketch check at once: its building spinner shows and goes within 2 s", async () => {
